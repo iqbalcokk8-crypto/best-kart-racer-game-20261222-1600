@@ -1263,7 +1263,7 @@ function menuKeys(code) {
   }
 }
 
-// ---------- screenshot staging (?shot=grid|sling|garage|finish) ----------
+// ---------- screenshot staging (?shot=grid|garage; sling/finish shots are authentic gameplay) ----------
 function stageShot(name) {
   S.shot = name;
   if (name === 'garage') { S.screen = 'garage'; return; }
