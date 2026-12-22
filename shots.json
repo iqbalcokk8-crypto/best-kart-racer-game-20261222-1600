@@ -1,0 +1,6 @@
+[
+  { "name": "1-grid.jpg", "query": "?shot=grid" },
+  { "name": "2-wake-sling.jpg", "query": "?shot=sling" },
+  { "name": "3-garage.jpg", "query": "?shot=garage" },
+  { "name": "4-photo-finish.jpg", "query": "?shot=finish" }
+]
