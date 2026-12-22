@@ -120,7 +120,7 @@ function buildTrack(circuitIdx, reverse) {
     if (i % 4 === 2 && rand() < 0.85) s.sprites.push({ kind: prop, off: 1.65 + rand() * 1.9, s: 0.8 + rand() * 0.9 });
     if (i % 43 === 20) s.sprites.push({ kind: 'sign', off: s.curve >= 0 ? -2.2 : 2.2, s: 1, text: c.corners[Math.floor(i / 43) % 8].name });
     if (i % 96 === 60) for (let k = -1; k <= 1; k++) s.items.push({ x: k * 0.55, taken: false });
-    if (i % 57 === 22) for (let k = 0; k < 5; k++) {
+    if (i % 114 === 40) for (let k = 0; k < 5; k++) {
       const seg = segs[(i + k) % total];
       seg.pearls.push({ x: Math.sin(k * 1.2) * 0.5, taken: false });
     }
@@ -146,14 +146,31 @@ const S = {
   buttons: [], hover: -1, shot: null, paused: false, finalStandings: null,
 };
 const DIFF = [
-  { name: 'Rookie', ai: 0.86, rubber: 0.05 },
-  { name: 'Pro', ai: 0.94, rubber: 0.035 },
-  { name: 'Legend', ai: 1.00, rubber: 0.02 },
+  { name: 'Rookie', ai: 0.92, rubber: 0.06 },
+  { name: 'Pro', ai: 1.00, rubber: 0.045 },
+  { name: 'Legend', ai: 1.05, rubber: 0.03 },
 ];
 const POINTS = [15, 12, 10, 8, 6, 4, 2, 1];
 
+function freshRacer(i, kart, driver, seed, randIn) {
+  const rand = randIn || rng(seed);
+  return {
+    i, kart, driver, isPlayer: i === 0,
+    dist: -i * SEG * 2.2, x: (i % 2 === 0 ? -0.45 : 0.45), speed: 0,
+    lap: 1, finished: false, finishTime: 0, item: null, itemT: 0,
+    boostT: 0, shieldT: 0, spinT: 0, slowT: 0, drift: 0, drifting: false,
+    pearls: 0, slings: 0, chain: 0, ribbon: null, lapStart: 0, lapTimes: [],
+    aiOff: (rand() - 0.5) * 0.9, aiSkill: 0.96 + rand() * 0.10, place: i + 1,
+    hopT: 0, magnetT: 0, dazzleT: 0, trail: [],
+  };
+}
 function makeRacers() {
   const racers = [];
+  // a cup keeps the same 8 entrants (kart + driver) for all 4 rounds, so
+  // championship points accumulate against the same rivals every round
+  if (S.mode === 'cup' && S.cupRoster) {
+    return S.cupRoster.map((entry, i) => freshRacer(i, KARTS[entry.kart], DRIVERS[entry.driver], entry.seed));
+  }
   const usedKart = new Set([save.kart]), usedDriver = new Set([save.driver]);
   const rand = rng(S.circuit * 31 + S.round * 7 + 5);
   for (let i = 0; i < 8; i++) {
@@ -164,15 +181,7 @@ function makeRacers() {
       do { driver = DRIVERS[Math.floor(rand() * 16)]; } while (usedDriver.has(driver.id));
       usedKart.add(kart.id); usedDriver.add(driver.id);
     }
-    racers.push({
-      i, kart, driver, isPlayer: i === 0,
-      dist: -i * SEG * 2.2, x: (i % 2 === 0 ? -0.45 : 0.45), speed: 0,
-      lap: 1, finished: false, finishTime: 0, item: null, itemT: 0,
-      boostT: 0, shieldT: 0, spinT: 0, slowT: 0, drift: 0, drifting: false,
-      pearls: 0, slings: 0, chain: 0, ribbon: null, lapStart: 0, lapTimes: [],
-      aiOff: (rand() - 0.5) * 0.9, aiSkill: 0.92 + rand() * 0.14, place: i + 1,
-      hopT: 0, magnetT: 0, dazzleT: 0, trail: [],
-    });
+    racers.push(freshRacer(i, kart, driver, S.circuit * 31 + i * 13 + 5, rand));
   }
   return racers;
 }
@@ -180,10 +189,15 @@ function makeRacers() {
 function startRace(circuitIdx, reverse, mode) {
   S.circuit = circuitIdx; S.reverse = reverse; S.mode = mode;
   S.track = buildTrack(circuitIdx, reverse);
+  if (mode !== 'cup') S.cupRoster = null;
+  if (mode === 'cup' && S.round === 0) S.cupRoster = null; // fresh championship
   S.racers = makeRacers();
+  if (mode === 'cup' && !S.cupRoster) {
+    S.cupRoster = S.racers.map((r, i) => ({ kart: r.kart.id, driver: r.driver.id, seed: circuitIdx * 31 + i * 13 + 5 }));
+  }
   S.player = S.racers[0];
   S.time = 0; S.countdown = 3.6; S.state = 'countdown'; S.paused = false;
-  S.message = ''; S.results = null; S.wakeScore = 0; S.wakeTimer = 90;
+  S.message = ''; S.results = null; S.wakeScore = 0; S.wakeTimer = 90; S.finishWait = 0;
   S.hazards = [];
   S.screen = 'race';
   statusEl.textContent = `Race at ${S.track.circuit.name}. ${S.track.circuit.place}.`;
@@ -290,7 +304,9 @@ function layRibbon(r, gateSeg) {
   const target = S.track.segs[(gateSeg.i + aheadSegs) % S.track.total];
   const apexX = clamp(-target.curve * 0.14, -0.65, 0.65);
   r.ribbon = {
-    dist: (Math.floor(r.dist / SEG) + aheadSegs) * SEG, x: apexX, w: 0.62,
+    // absolute race progress (lap included) so a ribbon laid across the
+    // start/finish line stays reachable after r.dist wraps to the next lap
+    abs: progressOf(r) + aheadSegs * SEG, x: apexX, w: 0.62,
     born: S.time, corner: target.cornerName || 'the next apex',
   };
   if (r.isPlayer) { sfx.gate(); toast('Wake ribbon laid — cut it at ' + r.ribbon.corner + '!', 2.2); }
@@ -298,7 +314,7 @@ function layRibbon(r, gateSeg) {
 function checkRibbon(r) {
   if (!r.ribbon) return;
   const rb = r.ribbon;
-  if (r.dist >= rb.dist) {
+  if (progressOf(r) >= rb.abs) {
     if (Math.abs(r.x - rb.x) <= rb.w) {
       r.chain++; r.slings++;
       r.boostT = Math.max(r.boostT, 1.5 + Math.min(1.2, r.chain * 0.25));
@@ -380,7 +396,7 @@ function updateRacer(r, dt) {
     if (!it.taken && Math.abs(r.x - it.x) < 0.34) { it.taken = true; giveItem(r); }
   }
   for (const p of gateSeg.pearls) {
-    const reach = r.magnetT > 0 ? 1.1 : 0.3;
+    const reach = r.magnetT > 0 ? 0.8 : 0.3;
     if (!p.taken && Math.abs(r.x - p.x) < reach) {
       p.taken = true; r.pearls++;
       if (r.isPlayer) { sfx.pearl(); if (r.pearls % 10 === 0) toast(r.pearls + ' brine pearls — top speed up!', 1.6); }
@@ -411,7 +427,13 @@ function updateRacer(r, dt) {
     S.track.segs.forEach(s => { s.items.forEach(i => i.taken = false); s.pearls.forEach(p => p.taken = false); });
     if (r.lap >= 3 && !r.finished) {
       r.finished = true; r.finishTime = S.time;
-      if (r.isPlayer) finishRace();
+      if (r.isPlayer && S.mode !== 'wake') {
+        // do not freeze the classification: rivals keep racing until they
+        // finish or the 30s completion window closes
+        S.finishWait = 30;
+        toast('🏁 Finished P' + r.place + ' — waiting for rivals…', 3.0);
+        sfx.finish();
+      }
     } else {
       r.lap++;
       if (r.isPlayer) {
@@ -455,6 +477,7 @@ function finishRace() {
       S.cupPoints[key] = (S.cupPoints[key] || 0) + POINTS[i];
     });
   }
+  S.message = ''; S.messageT = 0;
   S.state = 'finished';
   statusEl.textContent = `Finished ${me.place} of 8 at ${S.track.circuit.name}.`;
 }
@@ -479,9 +502,22 @@ function updateRace(dt) {
   for (const r of S.racers) {
     if (S.mode === 'time' && !r.isPlayer) continue; // solo
     if (!r.finished) updateRacer(r, dt);
-    else { r.dist += r.speed * dt * 0.6; r.speed *= (1 - dt * 0.4); }
+    else if (r.isPlayer && S.finishWait > 0) {
+      // victory cruise: auto-drive the racing line while rivals finish
+      const seg = segAt(r.dist);
+      r.x += clamp(clamp(-seg.curve * 0.13, -0.7, 0.7) - r.x, -dt, dt);
+      r.speed = lerp(r.speed, MAXSPEED * 0.55, dt * 0.8);
+      r.dist += r.speed * dt;
+      if (r.dist >= S.track.length) r.dist -= S.track.length;
+    }
+    else { r.dist += r.speed * dt * 0.6; r.speed *= (1 - dt * 0.4); if (r.dist >= S.track.length) r.dist -= S.track.length; }
   }
   updatePlaces();
+  if (S.player.finished && S.mode !== 'wake' && S.state === 'racing') {
+    S.finishWait = Math.max(0, (S.finishWait ?? 30) - dt);
+    const allDone = S.mode === 'time' || S.racers.every(r => r.finished);
+    if (allDone || S.finishWait <= 0) finishRace();
+  }
   if (engineGain && !muted) {
     engineGain.gain.value = 0.015 + clamp(S.player.speed / MAXSPEED, 0, 1) * 0.03;
     engineOsc.frequency.value = 55 + clamp(S.player.speed / MAXSPEED, 0, 1.3) * 165 + (S.player.drifting ? 25 : 0);
@@ -803,7 +839,7 @@ function drawRace() {
       ctx.beginPath(); ctx.arc(px - p1.w * 0.012, py - p1.w * 0.014, Math.max(1, p1.w * 0.016), 0, TAU); ctx.fill();
     }
     // wake ribbon target zone
-    if (p.ribbon && Math.floor(p.ribbon.dist / SEG) % t.total === seg.i && p.ribbon.dist > p.dist - SEG) {
+    if (p.ribbon && Math.floor((p.ribbon.abs % t.length) / SEG) === seg.i && p.ribbon.abs > progressOf(p) - SEG) {
       const rx = p1.x + p.ribbon.x * p1.w, rw = p.ribbon.w * p1.w;
       const pulse = 0.65 + Math.sin(S.time * 8) * 0.3;
       ctx.fillStyle = `rgba(125,249,255,${pulse * 0.4})`;
@@ -1236,41 +1272,6 @@ function stageShot(name) {
     S.state = 'countdown'; S.countdown = 1.4;
     S.racers.forEach((r, i) => { r.dist = SEG * (3 + Math.floor(i / 2) * 3.2); r.x = i % 2 ? 0.45 : -0.45; });
     S.player.dist = SEG * 2; S.player.x = -0.45;
-    return;
-  }
-  if (name === 'sling') {
-    startRace(0, false, 'quick'); // Coral Crown
-    S.state = 'racing'; S.time = 42.7;
-    const p = S.player;
-    p.dist = SEG * 130; p.x = 0.32; p.speed = MAXSPEED * 0.94; p.drifting = true; p.drift = 0.95;
-    p.boostT = 1.2; p.lap = 2; p.place = 2; p.pearls = 14; p.slings = 2; p.chain = 2;
-    p.item = 'gale';
-    p.ribbon = { dist: p.dist + SEG * 11, x: 0.35, w: 0.62, born: 0, corner: 'Brine Hook' };
-    for (let i = 0; i < 26; i++) p.trail.push({ dist: p.dist - i * SEG * 0.55, x: p.x - i * 0.028, lap: 2, born: S.time });
-    S.racers.slice(1).forEach((r, i) => {
-      r.dist = p.dist + SEG * (7 + i * 8) - (i > 4 ? SEG * 58 : 0);
-      r.x = [-0.5, 0.55, -0.2, 0.25, -0.65, 0.1, -0.35][i];
-      r.speed = MAXSPEED * 0.9; r.lap = 2; r.drifting = i % 2 === 0; r.drift = 0.7;
-    });
-    const seg = segAt(p.dist + SEG * 5);
-    seg.items.forEach(it => it.taken = false);
-    updatePlaces(); p.place = 2;
-    toast('WAKE SLING x2! +26 km/h', 99);
-    return;
-  }
-  if (name === 'finish') {
-    startRace(11, false, 'cup');
-    S.state = 'racing'; S.time = 187.4;
-    const p = S.player;
-    p.dist = S.track.length - SEG * 7; p.x = 0.1; p.speed = MAXSPEED * 0.98;
-    p.boostT = 1.4; p.lap = 3; p.place = 1; p.pearls = 23; p.slings = 4; p.chain = 3;
-    p.lapTimes = [63.2, 61.8];
-    S.racers.slice(1).forEach((r, i) => {
-      r.dist = p.dist + SEG * (1.5 + i * 3.4); r.x = [-0.62, 0.66, -0.3, 0.34, -0.78, 0.08, -0.45][i];
-      r.speed = MAXSPEED * 0.92; r.lap = 3; r.boostT = i === 0 ? 1 : 0;
-    });
-    S.racers.forEach((r, i) => r.place = i + 1);
-    toast('🏁 PHOTO FINISH — P1 by a ribbon!', 99);
     return;
   }
 }
